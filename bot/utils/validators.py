@@ -1,5 +1,7 @@
 """Валидаторы для ввода данных."""
-from datetime import time
+import re
+from calendar import monthrange
+from datetime import date, datetime, time, timedelta
 from math import isfinite
 from typing import Tuple
 
@@ -66,6 +68,48 @@ def validate_interval(interval_str: str) -> Tuple[bool, int | None, str]:
     
     except ValueError:
         return False, None, "❌ Введите число дней (например, 2, 3, 7)"
+
+
+def validate_end_date(end_date_text: str, start_date: date) -> Tuple[bool, date | None, str]:
+    end_date_text = end_date_text.strip().casefold()
+    if end_date_text == "бессрочно":
+        return True, None, ""
+
+    duration = re.fullmatch(
+        r"(?:на\s+)?([+-]?[0-9]+)\s*(день|дня|дней|дн\.?|месяц|месяца|месяцев|мес\.?)",
+        end_date_text,
+    )
+    if duration is None:
+        try:
+            end_date = datetime.strptime(end_date_text, "%d.%m.%Y").date()
+        except ValueError:
+            return False, None, "❌ Введите дату в формате ДД.ММ.ГГГГ или срок, например 14 дней или 2 месяца."
+    else:
+        try:
+            amount = int(duration[1])
+            if amount <= 0:
+                return False, None, "❌ Срок должен быть больше нуля."
+            if duration[2].startswith("мес"):
+                end_date = _end_after_months(start_date, amount)
+            else:
+                end_date = start_date + timedelta(days=amount - 1)
+        except (OverflowError, ValueError):
+            return False, None, "❌ Срок слишком большой. Введите меньшее число."
+
+    if end_date < start_date:
+        return False, None, f"❌ Дата окончания не может быть раньше {start_date:%d.%m.%Y}."
+    return True, end_date, ""
+
+
+def _end_after_months(start_date: date, months: int) -> date:
+    years, month_index = divmod(start_date.month - 1 + months, 12)
+    year, month = start_date.year + years, month_index + 1
+    last_day = monthrange(year, month)[1]
+    # Если в месяце окончания нет числа начала, курс идёт до последнего дня этого месяца.
+    if start_date.day > last_day:
+        return date(year, month, last_day)
+    else:
+        return date(year, month, start_date.day) - timedelta(days=1)
 
 
 def validate_workout_sets(sets_text: str) -> list[dict[str, int | float]] | None:

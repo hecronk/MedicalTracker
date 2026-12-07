@@ -148,7 +148,7 @@ def get_end_date_keyboard() -> InlineKeyboardMarkup:
     """Клавиатура для выбора даты окончания."""
     builder = InlineKeyboardBuilder()
     builder.add(
-        InlineKeyboardButton(text="📅 Указать дату", callback_data="end_date:specific"),
+        InlineKeyboardButton(text="📅 Указать дату или срок", callback_data="end_date:specific"),
         InlineKeyboardButton(text="♾️ Бессрочно", callback_data="end_date:never")
     )
     builder.adjust(1)

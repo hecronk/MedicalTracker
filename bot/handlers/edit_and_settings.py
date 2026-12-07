@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 
 from bot.states.medication_states import EditMedicationStates, UserSettingsStates
-from bot.handlers.medication import ask_frequency
+from bot.handlers.medication import END_DATE_PROMPT, ask_frequency
 from bot.keyboards.inline import (
     get_medications_list_keyboard,
     get_edit_fields_keyboard,
@@ -22,7 +22,7 @@ from bot.keyboards.inline import (
     get_intake_time_keyboard,
 )
 from bot.keyboards.reply import get_main_menu_keyboard
-from bot.utils.validators import validate_time, validate_dose, validate_interval
+from bot.utils.validators import validate_time, validate_dose, validate_interval, validate_end_date
 from database.base import async_session_maker
 from database.models import Medication, MedicationSchedule, User
 from services.medication_service import MedicationService
@@ -36,7 +36,10 @@ EDIT_FIELDS = {
     "time": ("Время приема", "Выберите новое время или отправьте его в формате ЧЧ:ММ:"),
     "dose": ("Количество", "Введите количество препарата за этот приём:"),
     "frequency": ("Периодичность", "Выберите периодичность для этого приёма:"),
-    "end_date": ("Дата окончания", "Введите дату окончания в формате ДД.ММ.ГГГГ или «бессрочно»:"),
+    "end_date": (
+        "Дата окончания",
+        f"{END_DATE_PROMPT}\nСрок считается с сегодняшнего дня или с даты начала, если приём ещё не начался.",
+    ),
     "instructions": ("Инструкция", "Введите инструкцию для этого приёма или отправьте /skip, чтобы убрать её:"),
     "copy": ("Новый приём", "Выберите время нового приёма или отправьте его в формате ЧЧ:ММ:"),
     "remove": ("Удалить приём", ""),
@@ -128,7 +131,9 @@ async def choose_schedule_to_edit(callback: CallbackQuery, state: FSMContext, db
         if schedule is None:
             await callback.answer("Приём не найден. Откройте редактирование заново.")
             return
-        await state.update_data(schedule_id=schedule_id, schedule_time=schedule.time)
+        await state.update_data(
+            schedule_id=schedule_id, schedule_time=schedule.time, schedule_start_date=schedule.start_date,
+        )
         await state.set_state(EditMedicationStates.choosing_schedule_field)
         instructions = f"\n📋 {schedule.instructions}" if schedule.instructions else ""
         await callback.message.edit_text(
@@ -169,7 +174,8 @@ async def choose_field_to_edit(callback: CallbackQuery, state: FSMContext):
     EditMedicationStates.waiting_for_new_value, F.text, (F.text == "/skip") | ~F.text.startswith("/")
 )
 async def process_edit_value(message: Message, state: FSMContext, db_user: User):
-    field = (await state.get_data())["edit_field"]
+    selection = await state.get_data()
+    field = selection["edit_field"]
     new_value = message.text.strip()
 
     if field in {"time", "copy", "dose"}:
@@ -179,17 +185,12 @@ async def process_edit_value(message: Message, state: FSMContext, db_user: User)
             await message.answer(error_msg + "\n\nПопробуйте снова:")
             return
     elif field == "end_date":
-        if new_value.lower() == "бессрочно":
-            new_value = None
-        else:
-            try:
-                new_value = datetime.strptime(new_value, "%d.%m.%Y").date()
-            except ValueError:
-                await message.answer("❌ Неверный формат даты. Используйте DD.MM.YYYY или 'бессрочно':")
-                return
-            if new_value < datetime.now(pytz.timezone(db_user.timezone)).date():
-                await message.answer("❌ Дата окончания не может быть в прошлом. Попробуйте снова:")
-                return
+        today = datetime.now(pytz.timezone(db_user.timezone)).date()
+        start = max(today, selection["schedule_start_date"])
+        is_valid, new_value, error_message = validate_end_date(new_value, start)
+        if not is_valid:
+            await message.answer(error_message)
+            return
     elif field == "name":
         if not 1 <= len(new_value) <= 255:
             await message.answer("❌ Введите название длиной от 1 до 255 символов:")

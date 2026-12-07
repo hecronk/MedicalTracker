@@ -16,13 +16,17 @@ from bot.keyboards.inline import (
     get_intake_time_keyboard,
 )
 
-from bot.utils.validators import validate_time, validate_dose, validate_interval
+from bot.utils.validators import validate_time, validate_dose, validate_interval, validate_end_date
 from database.base import async_session_maker
 from database.models import User
 from services.medication_service import MedicationService
 
 router = Router()
 MAX_INTAKE_TIMES = 24
+END_DATE_PROMPT = (
+    "📆 Введите дату окончания (ДД.ММ.ГГГГ) или срок, например 14 дней или 2 месяца. "
+    "Первый день входит в срок. Можно указать «бессрочно»."
+)
 
 
 @router.message(Command("cancel"))
@@ -237,7 +241,7 @@ async def process_dose(message: Message, state: FSMContext):
     
     await state.set_state(MedicationStates.waiting_for_end_date)
     prompt = await message.answer(
-        "📆 Укажите дату окончания приема (в формате DD.MM.YYYY) или выберите опцию:",
+        END_DATE_PROMPT,
         reply_markup=get_end_date_keyboard()
     )
     await state.update_data(end_date_message_id=prompt.message_id)
@@ -253,11 +257,11 @@ async def process_end_date_choice(callback: CallbackQuery, state: FSMContext):
     choice = callback.data.split(":")[1]
     
     if choice == "never":
-        await state.update_data(end_date=None)
+        await state.update_data(end_date=None, end_date_input=None)
         await show_confirmation(callback, state)
     elif choice == "specific":
         await callback.message.edit_text(
-            "📅 Введите дату окончания в формате DD.MM.YYYY:",
+            END_DATE_PROMPT,
             reply_markup=get_cancel_keyboard()
         )
     
@@ -272,18 +276,14 @@ async def process_end_date(message: Message, state: FSMContext, db_user: User):
         await message.answer("❌ Операция отменена.")
         return
     
-    try:
-        end_date = datetime.strptime(message.text.strip(), "%d.%m.%Y").date()
-    except ValueError:
-        await message.answer("❌ Неверный формат даты. Используйте DD.MM.YYYY:")
-        return
-
+    assert message.text is not None
     today = datetime.now(pytz.timezone(db_user.timezone)).date()
-    if end_date < today:
-        await message.answer("❌ Дата окончания не может быть в прошлом. Попробуйте снова:")
+    is_valid, end_date, error_message = validate_end_date(message.text, today)
+    if not is_valid:
+        await message.answer(error_message)
         return
 
-    await state.update_data(end_date=end_date)
+    await state.update_data(end_date=end_date, end_date_input=message.text)
     await show_confirmation(message, state)
 
 
@@ -330,15 +330,20 @@ async def confirm_medication(callback: CallbackQuery, state: FSMContext, db_user
         return
 
     today = datetime.now(pytz.timezone(db_user.timezone)).date()
-    if data["end_date"] and data["end_date"] < today:
-        await state.set_state(MedicationStates.waiting_for_end_date)
-        await state.update_data(end_date_message_id=callback.message.message_id)
-        await callback.message.edit_text(
-            "❌ Дата окончания уже прошла. Укажите новую дату:",
-            reply_markup=get_end_date_keyboard(),
-        )
-        await callback.answer()
-        return
+    if data.get("end_date_input") is not None:
+        is_valid, end_date, error_message = validate_end_date(data["end_date_input"], today)
+        if not is_valid:
+            await state.set_state(MedicationStates.waiting_for_end_date)
+            await state.update_data(end_date_message_id=callback.message.message_id)
+            await callback.message.edit_text(f"{error_message}\n\n{END_DATE_PROMPT}", reply_markup=get_end_date_keyboard())
+            await callback.answer()
+            return
+        if end_date != data["end_date"]:
+            await state.update_data(end_date=end_date)
+            await callback.message.edit_text("Дата окончания пересчитана. Проверьте её перед подтверждением.")
+            await show_confirmation(callback.message, state)
+            await callback.answer()
+            return
 
     schedule_values = {
         "frequency_type": data["frequency_type"],
