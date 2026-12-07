@@ -1,6 +1,9 @@
 """Модели базы данных."""
 from datetime import datetime, date, time
-from sqlalchemy import BigInteger, String, Integer, Boolean, Text, Time, Date, ForeignKey, TIMESTAMP, text, Float
+from sqlalchemy import (
+    BigInteger, String, Integer, Boolean, Text, Time, Date, ForeignKey, TIMESTAMP, text, Float,
+    CheckConstraint, Index, JSON,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database.base import Base
 
@@ -101,4 +104,48 @@ class NotificationRetry(Base):
     
     # Relationships
     notification_log: Mapped['NotificationLog'] = relationship(back_populates='retries')
+
+
+class Workout(Base):
+    __tablename__ = 'workouts'
+    __table_args__ = (
+        Index('ix_workouts_user_id', 'user_id'),
+        Index('uq_workouts_active_user', 'user_id', unique=True, postgresql_where=text('finished_at IS NULL')),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=text('CURRENT_TIMESTAMP'))
+    finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    skipped: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
+
+    exercises: Mapped[list['WorkoutExercise']] = relationship(
+        back_populates='workout', cascade='all, delete-orphan', order_by='WorkoutExercise.id'
+    )
+
+
+class WorkoutExercise(Base):
+    __tablename__ = 'workout_exercises'
+    __table_args__ = (Index('ix_workout_exercises_workout_id', 'workout_id'),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workout_id: Mapped[int] = mapped_column(Integer, ForeignKey('workouts.id', ondelete='CASCADE'), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    sets: Mapped[list[dict[str, int | float]]] = mapped_column(JSON, nullable=False)
+
+    workout: Mapped['Workout'] = relationship(back_populates='exercises')
+
+
+class CalorieEntry(Base):
+    __tablename__ = 'calorie_entries'
+    __table_args__ = (
+        CheckConstraint('kcal > 0', name='ck_calorie_entries_positive_kcal'),
+        Index('ix_calorie_entries_user_recorded_at', 'user_id', 'recorded_at'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    kcal: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=text('CURRENT_TIMESTAMP'))
 

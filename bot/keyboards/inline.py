@@ -187,3 +187,41 @@ def get_timezone_keyboard() -> InlineKeyboardMarkup:
     )
     builder.adjust(1)
     return builder.as_markup()
+
+
+def get_workout_menu_keyboard(workout_id: int | None, has_sets: bool = False) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if workout_id is None:
+        builder.row(InlineKeyboardButton(text="▶️ Начать тренировку", callback_data="workout:start"))
+    else:
+        builder.row(InlineKeyboardButton(text="➕ Упражнение", callback_data=f"workout:add:{workout_id}"))
+        if has_sets:
+            builder.row(InlineKeyboardButton(text="✅ Завершить", callback_data=f"workout:finish:{workout_id}"))
+        builder.row(InlineKeyboardButton(text="⏭ Пропустить тренировку", callback_data=f"workout:skip:{workout_id}"))
+    builder.row(InlineKeyboardButton(text="📋 История тренировок", callback_data="workout:history"))
+    return builder.as_markup()
+
+
+def get_workout_exercise_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text="⏭ Пропустить упражнение", callback_data="workout:skip_exercise"))
+    builder.row(InlineKeyboardButton(text="⬅️ К тренировке", callback_data="workout:menu"))
+    return builder.as_markup()
+
+
+def get_workout_navigation_keyboard(entries: list[tuple[int, str]] | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for workout_id, label in entries or []:
+        builder.row(InlineKeyboardButton(text=label, callback_data=f"workout:view:{workout_id}"))
+    builder.row(InlineKeyboardButton(text="⬅️ Тренировки", callback_data="workout:menu"))
+    return builder.as_markup()
+
+
+def get_calorie_menu_keyboard(weekly: bool = False) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if weekly:
+        builder.row(InlineKeyboardButton(text="⬅️ Сегодня", callback_data="calories:today"))
+    else:
+        builder.row(InlineKeyboardButton(text="➕ Записать калории", callback_data="calories:add"))
+        builder.row(InlineKeyboardButton(text="📅 Последние 7 дней", callback_data="calories:week"))
+    return builder.as_markup()

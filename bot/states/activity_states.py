@@ -1,0 +1,11 @@
+"""Состояния ввода в журнал тренировок и калорий."""
+from aiogram.fsm.state import State, StatesGroup
+
+
+class WorkoutStates(StatesGroup):
+    waiting_for_exercise = State()
+    waiting_for_sets = State()
+
+
+class CalorieStates(StatesGroup):
+    waiting_for_entry = State()

@@ -9,6 +9,8 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
+from alembic.operations.ops import CreateTableOp
+from sqlalchemy.engine import Inspector
 
 # revision identifiers, used by Alembic.
 revision: str = "0001"
@@ -17,10 +19,11 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
-def upgrade() -> None:
-    # ### users ###
-    op.create_table(
+def initial_schema() -> sa.MetaData:
+    schema = sa.MetaData()
+    sa.Table(
         "users",
+        schema,
         sa.Column("id", sa.BigInteger(), nullable=False),
         sa.Column("username", sa.String(length=255), nullable=True),
         sa.Column("first_name", sa.String(length=255), nullable=True),
@@ -40,9 +43,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    # ### medications ###
-    op.create_table(
+    sa.Table(
         "medications",
+        schema,
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("user_id", sa.BigInteger(), nullable=False),
         sa.Column("name", sa.String(length=255), nullable=False),
@@ -64,14 +67,14 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    # ### medication_schedules ###
-    op.create_table(
+    sa.Table(
         "medication_schedules",
+        schema,
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("medication_id", sa.Integer(), nullable=False),
         sa.Column("frequency_type", sa.String(length=20), nullable=False),
         sa.Column("interval_days", sa.Integer(), nullable=True),
-        sa.Column("dose", sa.Float(), nullable=False),
+        sa.Column("dose", sa.Double(), nullable=False),
         sa.Column("time", sa.Time(), nullable=False),
         sa.Column("start_date", sa.Date(), nullable=False),
         sa.Column("end_date", sa.Date(), nullable=True),
@@ -85,9 +88,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    # ### notification_logs ###
-    op.create_table(
+    sa.Table(
         "notification_logs",
+        schema,
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("schedule_id", sa.Integer(), nullable=False),
         sa.Column("scheduled_time", sa.TIMESTAMP(timezone=True), nullable=False),
@@ -100,9 +103,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
 
-    # ### notification_retries ###
-    op.create_table(
+    sa.Table(
         "notification_retries",
+        schema,
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("notification_log_id", sa.Integer(), nullable=False),
         sa.Column("retry_at", sa.TIMESTAMP(timezone=True), nullable=False),
@@ -113,6 +116,68 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
     )
+    return schema
+
+
+def validate_existing_table(inspector: Inspector, table: sa.Table) -> None:
+    columns = {column["name"]: column for column in inspector.get_columns(table.name)}
+    if columns.keys() != set(table.columns.keys()):
+        raise RuntimeError(f"Existing table {table.name} has a different set of columns than revision 0001.")
+
+    for column in table.columns:
+        existing = columns[column.name]
+        expected_type = column.type.compile(dialect=inspector.dialect)
+        actual_type = existing["type"].compile(dialect=inspector.dialect)
+        if actual_type != expected_type or existing["nullable"] != column.nullable:
+            raise RuntimeError(
+                f"Existing column {table.name}.{column.name} does not match revision 0001 "
+                f"(expected {expected_type}, nullable={column.nullable}; "
+                f"found {actual_type}, nullable={existing['nullable']})."
+            )
+        if column.server_default is not None or column.autoincrement is True:
+            if existing["default"] is None and existing.get("identity") is None:
+                raise RuntimeError(f"Existing column {table.name}.{column.name} is missing a server default.")
+
+    if inspector.get_pk_constraint(table.name)["constrained_columns"] != table.primary_key.columns.keys():
+        raise RuntimeError(f"Existing table {table.name} has an unexpected primary key.")
+
+    expected_foreign_keys = {
+        (
+            tuple(constraint.column_keys),
+            constraint.referred_table.name,
+            tuple(element.column.name for element in constraint.elements),
+            constraint.ondelete,
+        )
+        for constraint in table.foreign_key_constraints
+    }
+    actual_foreign_keys = {
+        (
+            tuple(constraint["constrained_columns"]),
+            constraint["referred_table"],
+            tuple(constraint["referred_columns"]),
+            constraint["options"].get("ondelete"),
+        )
+        for constraint in inspector.get_foreign_keys(table.name)
+    }
+    if actual_foreign_keys != expected_foreign_keys:
+        raise RuntimeError(f"Existing table {table.name} has unexpected foreign keys.")
+
+
+def upgrade() -> None:
+    schema = initial_schema()
+    if not op.get_context().as_sql:
+        inspector = sa.inspect(op.get_bind())
+        existing_tables = {name for name in schema.tables if inspector.has_table(name)}
+        if existing_tables:
+            missing = schema.tables.keys() - existing_tables
+            if missing:
+                raise RuntimeError(f"Incomplete schema for revision 0001. Missing tables: {', '.join(sorted(missing))}.")
+            for table in schema.sorted_tables:
+                validate_existing_table(inspector, table)
+            return
+
+    for table in schema.sorted_tables:
+        op.invoke(CreateTableOp.from_table(table))
 
 
 def downgrade() -> None:

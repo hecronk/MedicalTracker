@@ -165,7 +165,9 @@ async def choose_field_to_edit(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(EditMedicationStates.waiting_for_new_value, F.text)
+@router.message(
+    EditMedicationStates.waiting_for_new_value, F.text, (F.text == "/skip") | ~F.text.startswith("/")
+)
 async def process_edit_value(message: Message, state: FSMContext, db_user: User):
     field = (await state.get_data())["edit_field"]
     new_value = message.text.strip()
@@ -236,7 +238,7 @@ async def process_edit_frequency(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(EditMedicationStates.waiting_for_interval, F.text)
+@router.message(EditMedicationStates.waiting_for_interval, F.text, ~F.text.startswith("/"))
 async def process_edit_interval(message: Message, state: FSMContext):
     """Обработка изменения интервала дней."""
     is_valid, interval_days, error_msg = validate_interval(message.text)
@@ -335,12 +337,20 @@ def validate_schedule_edit(
         return "❌ Дата окончания не может быть раньше сегодняшней даты или начала приёма."
     if field == "copy" and schedule.end_date and schedule.end_date < today:
         return "❌ Срок приёма истёк. Сначала измените дату окончания."
-    if field not in {"time", "copy"}:
+    if field not in {"time", "copy", "frequency", "end_date"}:
         return None
 
-    period = schedule.interval_days or 1
+    intake_time = new_value if field in {"time", "copy"} else schedule.time
+    interval_days = new_value[1] if field == "frequency" else schedule.interval_days
+    end_date = new_value if field == "end_date" else schedule.end_date
+    period = interval_days or 1
+    if field != "copy" and (intake_time, interval_days, end_date) == (
+        schedule.time, schedule.interval_days, schedule.end_date,
+    ):
+        return None
+
     for intake in medication.schedules:
-        if intake.time != new_value or (field == "time" and intake.id == schedule.id):
+        if intake.time != intake_time or (field != "copy" and intake.id == schedule.id):
             continue
         if (intake.interval_days or 1) != period:
             continue
@@ -349,7 +359,7 @@ def validate_schedule_edit(
         start = max(today, intake.start_date, schedule.start_date)
         days_until_intake = (schedule.start_date - start).days % period
         next_intake = start + timedelta(days=days_until_intake)
-        if (intake.end_date and intake.end_date < next_intake) or (schedule.end_date and schedule.end_date < next_intake):
+        if (intake.end_date and intake.end_date < next_intake) or (end_date and end_date < next_intake):
             continue
         return "❌ На это время уже есть приём с таким расписанием."
     return None

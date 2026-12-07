@@ -67,3 +67,23 @@ def validate_interval(interval_str: str) -> Tuple[bool, int | None, str]:
     except ValueError:
         return False, None, "❌ Введите число дней (например, 2, 3, 7)"
 
+
+def validate_workout_sets(sets_text: str) -> list[dict[str, int | float]] | None:
+    lines = sets_text.replace(";", "\n").splitlines()
+    lines = [line for line in lines if line.strip()]
+    if not 1 <= len(lines) <= 20:
+        return None
+
+    sets = []
+    try:
+        for line in lines:
+            weight_text, reps_text = line.split()
+            weight = float(weight_text.replace(",", "."))
+            reps = int(reps_text)
+            if not (0 <= weight <= 10000 and 1 <= reps <= 10000):
+                return None
+            sets.append({"weight_kg": weight, "reps": reps})
+    except ValueError:
+        return None
+    return sets
+

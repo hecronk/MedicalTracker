@@ -85,7 +85,7 @@ async def cmd_delete_medication(message: Message, db_user):
 
 
 @router.callback_query(F.data.startswith("delete_med:"))
-async def select_medication_to_delete(callback: CallbackQuery):
+async def select_medication_to_delete(callback: CallbackQuery, db_user):
     """Обработка выбора лекарства для удаления."""
     try:
         medication_id = int(callback.data.split(":")[1])
@@ -94,8 +94,7 @@ async def select_medication_to_delete(callback: CallbackQuery):
             service = MedicationService(session)
             medication = await service.get_medication_by_id(medication_id)
         
-        if not medication:
-            await callback.message.edit_text("❌ Лекарство не найдено.")
+        if not medication or medication.user_id != db_user.id:
             await callback.answer("Лекарство не найдено")
             return
         

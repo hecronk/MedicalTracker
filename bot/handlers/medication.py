@@ -49,7 +49,7 @@ async def cmd_add_medication(message: Message, state: FSMContext):
     )
 
 
-@router.message(MedicationStates.waiting_for_name, F.text)
+@router.message(MedicationStates.waiting_for_name, F.text, ~F.text.startswith("/"))
 async def process_name(message: Message, state: FSMContext):
     """Обработка названия препарата."""
     if message.text == "❌ Отменить":
@@ -70,7 +70,7 @@ async def process_name(message: Message, state: FSMContext):
     )
 
 
-@router.message(MedicationStates.waiting_for_description, F.text)
+@router.message(MedicationStates.waiting_for_description, F.text, (F.text == "/skip") | ~F.text.startswith("/"))
 async def process_description(message: Message, state: FSMContext):
     """Обработка описания приема."""
     if message.text == "❌ Отменить":
@@ -121,7 +121,7 @@ async def process_frequency(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(MedicationStates.waiting_for_interval, F.text)
+@router.message(MedicationStates.waiting_for_interval, F.text, ~F.text.startswith("/"))
 async def process_interval(message: Message, state: FSMContext):
     """Обработка интервала дней."""
     if message.text == "❌ Отменить":
@@ -167,7 +167,7 @@ async def show_time_selection(event: Message | CallbackQuery, state: FSMContext,
     await state.set_state(MedicationStates.waiting_for_time)
 
 
-@router.message(MedicationStates.waiting_for_time, F.text)
+@router.message(MedicationStates.waiting_for_time, F.text, ~F.text.startswith("/"))
 async def process_time(message: Message, state: FSMContext):
     """Обработка времени приема."""
     if message.text == "❌ Отменить":
@@ -220,7 +220,7 @@ async def process_time_choice(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(MedicationStates.waiting_for_dose, F.text)
+@router.message(MedicationStates.waiting_for_dose, F.text, ~F.text.startswith("/"))
 async def process_dose(message: Message, state: FSMContext):
     """Обработка количества препарата."""
     if message.text == "❌ Отменить":
@@ -264,7 +264,7 @@ async def process_end_date_choice(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(MedicationStates.waiting_for_end_date, F.text)
+@router.message(MedicationStates.waiting_for_end_date, F.text, ~F.text.startswith("/"))
 async def process_end_date(message: Message, state: FSMContext, db_user: User):
     """Обработка ввода даты окончания."""
     if message.text == "❌ Отменить":
