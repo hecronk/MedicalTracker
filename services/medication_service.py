@@ -26,37 +26,78 @@ class MedicationService:
         name: str,
         description: Optional[str],
         frequency_type: str,
-        dose: int,
+        dose: float,
         time: time,
         start_date: date,
         interval_days: Optional[int] = None,
         end_date: Optional[date] = None
     ) -> tuple[Medication, MedicationSchedule]:
-        """
-        Добавить новое лекарство с расписанием.
-        
-        Returns:
-            Tuple[Medication, MedicationSchedule]: Созданные лекарство и расписание
-        """
-        # Создаем лекарство
+        medication, schedules = await self.add_medication_with_schedules(
+            user_id, name, description, frequency_type, dose, [time],
+            start_date, interval_days, end_date,
+        )
+        return medication, schedules[0]
+
+    async def add_medication_with_schedules(
+        self,
+        user_id: int,
+        name: str,
+        description: Optional[str],
+        frequency_type: str,
+        dose: float,
+        times: list[time],
+        start_date: date,
+        interval_days: Optional[int] = None,
+        end_date: Optional[date] = None,
+    ) -> tuple[Medication, list[MedicationSchedule]]:
+        if not times:
+            raise ValueError("Укажите хотя бы одно время приема.")
+
         medication = await self.medication_repo.create(
             user_id=user_id,
             name=name,
             description=description
         )
-        
-        # Создаем расписание
-        schedule = await self.schedule_repo.create(
-            medication_id=medication.id,
-            frequency_type=frequency_type,
-            dose=dose,
-            time=time,
-            start_date=start_date,
-            interval_days=interval_days,
-            end_date=end_date
+        schedules = await self.add_schedules(
+            medication.id, frequency_type, dose, times, start_date, interval_days, end_date
         )
-        
-        return medication, schedule
+        await self.session.commit()
+        return medication, schedules
+
+    async def add_schedules(
+        self,
+        medication_id: int,
+        frequency_type: str,
+        dose: float,
+        times: list[time],
+        start_date: date,
+        interval_days: Optional[int],
+        end_date: Optional[date],
+    ) -> list[MedicationSchedule]:
+        schedules = []
+        for intake_time in sorted(set(times)):
+            schedules.append(await self.schedule_repo.create(
+                medication_id=medication_id,
+                frequency_type=frequency_type,
+                dose=dose,
+                time=intake_time,
+                start_date=start_date,
+                interval_days=interval_days,
+                end_date=end_date,
+            ))
+        return schedules
+
+    async def copy_schedule(self, schedule: MedicationSchedule, intake_time: time) -> None:
+        await self.schedule_repo.create(
+            medication_id=schedule.medication_id,
+            frequency_type=schedule.frequency_type,
+            dose=schedule.dose,
+            time=intake_time,
+            start_date=schedule.start_date,
+            interval_days=schedule.interval_days,
+            end_date=schedule.end_date,
+            instructions=schedule.instructions,
+        )
     
     async def get_user_medications(
         self,
@@ -66,9 +107,11 @@ class MedicationService:
         """Получить все лекарства пользователя."""
         return await self.medication_repo.get_by_user(user_id, active_only)
     
-    async def get_medication_by_id(self, medication_id: int) -> Optional[Medication]:
+    async def get_medication_by_id(
+        self, medication_id: int, *, for_update: bool = False
+    ) -> Optional[Medication]:
         """Получить лекарство по ID."""
-        return await self.medication_repo.get_by_id(medication_id)
+        return await self.medication_repo.get_by_id(medication_id, for_update=for_update)
     
     async def delete_medication(self, medication_id: int) -> bool:
         """Удалить лекарство (каскадно удалит расписания)."""

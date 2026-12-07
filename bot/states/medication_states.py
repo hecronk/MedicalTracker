@@ -20,6 +20,9 @@ class EditMedicationStates(StatesGroup):
     
     choosing_medication = State()  # Выбор лекарства для редактирования
     choosing_field = State()  # Выбор поля для редактирования
+    choosing_schedule_field = State()
+    waiting_for_frequency = State()
+    waiting_for_interval = State()
     waiting_for_new_value = State()  # Ввод нового значения
     edit_confirmation = State()  # Подтверждение изменений
 

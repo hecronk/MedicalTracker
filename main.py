@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from config import config
 from bot.middlewares.user_middleware import UserMiddleware
@@ -26,7 +26,7 @@ async def main():
         token=config.bot_token,
         proxy=config.mtproto_proxy_url if config.mtproto_proxy_url else None
     )
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=MemoryStorage(), events_isolation=SimpleEventIsolation())
     
     # Регистрация middleware (порядок важен - последний добавленный выполняется первым)
     dp.message.middleware(ErrorMiddleware())

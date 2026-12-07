@@ -3,7 +3,7 @@ from typing import Optional, List
 from sqlalchemy import select, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 
 from database.models import User, Medication, MedicationSchedule, NotificationLog, NotificationRetry
 
@@ -61,17 +61,21 @@ class MedicationRepository(BaseRepository):
             description=description
         )
         self.session.add(medication)
-        await self.session.commit()
-        await self.session.refresh(medication)
+        await self.session.flush()
         return medication
     
-    async def get_by_id(self, medication_id: int) -> Optional[Medication]:
+    async def get_by_id(
+        self, medication_id: int, *, for_update: bool = False
+    ) -> Optional[Medication]:
         """Получить лекарство по ID."""
-        result = await self.session.execute(
+        query = (
             select(Medication)
             .where(Medication.id == medication_id)
-            .options(selectinload(Medication.schedules))
+            .options(selectinload(Medication.schedules.and_(MedicationSchedule.is_active)))
         )
+        if for_update:
+            query = query.with_for_update()
+        result = await self.session.execute(query)
         return result.scalar_one_or_none()
     
     async def get_by_user(self, user_id: int, active_only: bool = True) -> List[Medication]:
@@ -79,7 +83,7 @@ class MedicationRepository(BaseRepository):
         query = select(Medication).where(Medication.user_id == user_id)
         if active_only:
             query = query.where(Medication.is_active == True)
-        query = query.options(selectinload(Medication.schedules))
+        query = query.options(selectinload(Medication.schedules.and_(MedicationSchedule.is_active)))
         result = await self.session.execute(query)
         return list(result.scalars().all())
     
@@ -105,9 +109,10 @@ class MedicationRepository(BaseRepository):
 class ScheduleRepository(BaseRepository):
     """Репозиторий для работы с расписаниями."""
     
-    async def create(self, medication_id: int, frequency_type: str, dose: int,
-                    time: time, start_date: date, interval_days: Optional[int] = None,
-                    end_date: Optional[date] = None) -> MedicationSchedule:
+    async def create(self, medication_id: int, frequency_type: str, dose: float,
+                     time: time, start_date: date, interval_days: Optional[int] = None,
+                     end_date: Optional[date] = None,
+                     instructions: Optional[str] = None) -> MedicationSchedule:
         """Создать новое расписание."""
         schedule = MedicationSchedule(
             medication_id=medication_id,
@@ -116,11 +121,11 @@ class ScheduleRepository(BaseRepository):
             dose=dose,
             time=time,
             start_date=start_date,
-            end_date=end_date
+            end_date=end_date,
+            instructions=instructions,
         )
         self.session.add(schedule)
-        await self.session.commit()
-        await self.session.refresh(schedule)
+        await self.session.flush()
         return schedule
     
     async def get_by_id(self, schedule_id: int) -> Optional[MedicationSchedule]:
@@ -137,7 +142,7 @@ class ScheduleRepository(BaseRepository):
         result = await self.session.execute(
             select(MedicationSchedule)
             .join(Medication)
-            .where(Medication.is_active == True)
+            .where(Medication.is_active, MedicationSchedule.is_active)
             .options(
                 selectinload(MedicationSchedule.medication).selectinload(Medication.user)
             )
@@ -166,7 +171,7 @@ class NotificationRepository(BaseRepository):
         """Обновить статус лога уведомления."""
         values = {
             'status': status,
-            'sent_at': datetime.utcnow() if status in ('sent', 'delivered') else None,
+            'sent_at': datetime.now(timezone.utc) if status in ('sent', 'delivered') else None,
             'attempts': NotificationLog.attempts + 1
         }
         if message_id:
@@ -213,21 +218,33 @@ class NotificationRepository(BaseRepository):
         )
         return list(result.scalars().all())
     
-    async def check_notification_sent_today(self, schedule_id: int, target_date: date) -> bool:
-        """Проверить, было ли отправлено уведомление для этого расписания сегодня."""
-        start_of_day = datetime.combine(target_date, datetime.min.time())
-        end_of_day = datetime.combine(target_date, datetime.max.time())
-        
+    async def check_notification_sent_today(
+        self, schedule_id: int, start_of_day: datetime, next_day: datetime
+    ) -> bool:
+        """Проверить, была ли доставка за указанный день в часовом поясе пользователя."""
         result = await self.session.execute(
-            select(NotificationLog)
+            select(NotificationLog.id)
             .where(
                 NotificationLog.schedule_id == schedule_id,
                 NotificationLog.scheduled_time >= start_of_day,
-                NotificationLog.scheduled_time <= end_of_day,
+                NotificationLog.scheduled_time < next_day,
                 NotificationLog.status.in_(['sent', 'delivered'])
             )
+            .limit(1)
         )
         return result.scalar_one_or_none() is not None
+
+    async def cancel_pending_retries(self, schedule_id: int) -> None:
+        await self.session.execute(
+            update(NotificationRetry)
+            .where(
+                NotificationRetry.status == 'pending',
+                NotificationRetry.notification_log_id.in_(
+                    select(NotificationLog.id).where(NotificationLog.schedule_id == schedule_id)
+                ),
+            )
+            .values(status='cancelled')
+        )
     
     async def update_retry_status(self, retry_id: int, status: str) -> bool:
         """Обновить статус повторной попытки."""

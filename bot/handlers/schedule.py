@@ -3,11 +3,11 @@
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards.inline import (
     get_medications_list_keyboard,
-    get_delete_confirmation_keyboard
+    get_delete_confirmation_keyboard,
+    get_edit_medication_keyboard,
 )
 from database.base import async_session_maker
 from services.medication_service import MedicationService
@@ -31,32 +31,23 @@ async def cmd_list_medications(message: Message, db_user):
             )
             return
         
-        text = "📋 Ваши лекарства:\n\n"
-        
-        for idx, medication in enumerate(medications, 1):
-            text += f"{idx}. 💊 {medication.name}\n"
-            
+        for medication in medications:
+            text = f"💊 {medication.name}\n"
             if medication.description:
-                text += f"   📝 {medication.description}\n"
-            
-            # Показываем расписания
+                text += f"📝 {medication.description}\n"
+
             if medication.schedules:
-                for schedule in medication.schedules:
-                    time_str = schedule.time.strftime("%H:%M")
-                    frequency_text = "каждый день" if schedule.frequency_type == 'daily' else f"через каждые {schedule.interval_days} дней"
-                    
-                    text += f"   ⏰ {time_str} - {schedule.dose} препарата\n"
-                    text += f"   📅 {frequency_text}\n"
-                    
-                    # Добавляем дату окончания приема
-                    if schedule.end_date:
-                        text += f"   📅 Дата окончания приема: {schedule.end_date.strftime('%d.%m.%Y')}\n"
-                    else:
-                        text += f"   📅 Дата окончания приема: бессрочно\n"
-            
-            text += "\n"
-        
-        await message.answer(text)
+                for schedule in sorted(medication.schedules, key=lambda intake: intake.time):
+                    frequency = "ежедневно" if schedule.frequency_type == "daily" else f"интервал {schedule.interval_days} дн."
+                    end_date = f"до {schedule.end_date:%d.%m.%Y}" if schedule.end_date else "бессрочно"
+                    line = f"⏰ {schedule.time:%H:%M} · {schedule.dose} · {frequency} · {end_date}\n"
+                    if len(text) + len(line) > 3700:
+                        await message.answer(text)
+                        text = f"💊 {medication.name} (продолжение)\n"
+                    text += line
+            else:
+                text += "Нет настроенных приёмов.\n"
+            await message.answer(text, reply_markup=get_edit_medication_keyboard(medication.id))
     
     except Exception as e:
         await message.answer(
@@ -188,7 +179,7 @@ async def cmd_schedule(message: Message, db_user):
             )
             return
         
-        from datetime import date, datetime, timedelta
+        from datetime import datetime, timedelta
         import pytz
         
         # Получаем текущую дату в часовом поясе пользователя
@@ -199,30 +190,26 @@ async def cmd_schedule(message: Message, db_user):
         
         text = f"📅 План приема лекарств (часовой пояс: {db_user.timezone}):\n\n"
         
-        # Показываем план на 7 дней вперед
         for days_ahead in range(7):
             check_date = today + timedelta(days=days_ahead)
             date_str = check_date.strftime("%d.%m.%Y")
-            day_name = ["Сегодня", "Завтра", "Послезавтра"][min(days_ahead, 2)] if days_ahead < 3 else ""
-            
-            if day_name:
-                text += f"🗓️ {day_name} ({date_str}):\n"
-            else:
-                text += f"🗓️ {date_str}:\n"
-            
-            has_medications = False
-            
-            for medication in medications:
-                for schedule in medication.schedules:
-                    # Проверяем нужно ли принимать лекарство в этот день
-                    if _should_take_medication(schedule, check_date):
-                        time_str = schedule.time.strftime("%H:%M")
-                        text += f"   💊 {time_str} - {medication.name} ({schedule.dose} препарата)\n"
-                        has_medications = True
-            
-            if not has_medications:
-                text += "   ✅ Нет приемов\n"
-            
+            day_name = ["Сегодня", "Завтра", "Послезавтра"][days_ahead] if days_ahead < 3 else ""
+            day_heading = f"🗓️ {day_name} ({date_str}):" if day_name else f"🗓️ {date_str}:"
+            intakes = get_intakes_for_date(medications, check_date)
+            lines = [
+                f"   💊 {schedule.time:%H:%M} — {medication.name} ({schedule.dose})"
+                for medication, schedule in intakes
+            ] or ["   ✅ Нет приемов"]
+
+            if len(text) + len(day_heading) + len(lines[0]) > 3700:
+                await message.answer(text)
+                text = ""
+            text += f"{day_heading}\n"
+            for line in lines:
+                if len(text) + len(line) > 3700:
+                    await message.answer(text)
+                    text = f"{day_heading}\n"
+                text += f"{line}\n"
             text += "\n"
         
         await message.answer(text)
@@ -234,23 +221,12 @@ async def cmd_schedule(message: Message, db_user):
         )
 
 
-def _should_take_medication(schedule, check_date):
-    """Проверить нужно ли принимать лекарство в указанную дату."""
-    # Проверяем дату окончания
-    if schedule.end_date and check_date > schedule.end_date:
-        return False
-    
-    # Проверяем дату начала
-    if check_date < schedule.start_date:
-        return False
-    
-    # Проверяем периодичность
-    if schedule.frequency_type == 'daily':
-        return True
-    
-    if schedule.frequency_type == 'interval' and schedule.interval_days:
-        days_since_start = (check_date - schedule.start_date).days
-        return days_since_start >= 0 and days_since_start % schedule.interval_days == 0
-    
-    return False
+def get_intakes_for_date(medications, check_date):
+    intakes = [
+        (medication, schedule)
+        for medication in medications
+        for schedule in medication.schedules
+        if schedule.is_due_on(check_date)
+    ]
+    return sorted(intakes, key=lambda intake: intake[1].time)
 

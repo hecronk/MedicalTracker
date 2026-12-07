@@ -1,12 +1,11 @@
 """Сервис для отправки уведомлений о приеме лекарств."""
 import logging
-from datetime import datetime, date, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import List
 import pytz
 from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.base import async_session_maker
 from database.repository import (
     ScheduleRepository,
     NotificationRepository
@@ -26,79 +25,36 @@ class NotificationService:
         self.schedule_repo = ScheduleRepository(session)
         self.notification_repo = NotificationRepository(session)
     
-    def should_take_today(self, schedule: MedicationSchedule, target_date: date) -> bool:
-        """
-        Проверить, нужно ли принимать лекарство в указанную дату.
-        
-        Args:
-            schedule: Расписание приема
-            target_date: Дата для проверки
-        
-        Returns:
-            bool: True если нужно принять в эту дату
-        """
-        if schedule.end_date and target_date > schedule.end_date:
-            return False
-        
-        if target_date < schedule.start_date:
-            return False
-        
-        if schedule.frequency_type == 'daily':
-            return True
-        
-        if schedule.frequency_type == 'interval':
-            if not schedule.interval_days:
-                return False
-            
-            # Вычисляем количество дней с начала приема
-            days_since_start = (target_date - schedule.start_date).days
-            
-            # Проверяем, кратно ли количество дней интервалу
-            return days_since_start >= 0 and days_since_start % schedule.interval_days == 0
-        
-        return False
-    
-    async def check_scheduled_medications(self) -> List[MedicationSchedule]:
+    async def was_notified_on(self, schedule: MedicationSchedule, scheduled_time: datetime) -> bool:
+        user_tz = pytz.timezone(schedule.medication.user.timezone)
+        local_date = scheduled_time.astimezone(user_tz).date()
+        start = user_tz.localize(datetime.combine(local_date, time.min))
+        end = user_tz.localize(datetime.combine(local_date + timedelta(days=1), time.min))
+        return await self.notification_repo.check_notification_sent_today(schedule.id, start, end)
+
+    async def check_scheduled_medications(
+        self, now_utc: datetime | None = None
+    ) -> List[MedicationSchedule]:
         """
         Проверить расписания и найти те, для которых нужно отправить уведомление.
         
         Returns:
             List[MedicationSchedule]: Список расписаний, требующих уведомления
         """
-        # Получаем текущее время в UTC
-        now_utc = datetime.now(pytz.UTC)
-        
-        # Получаем все активные расписания
+        if now_utc is None:
+            now_utc = datetime.now(timezone.utc)
         all_schedules = await self.schedule_repo.get_active_schedules()
         
         schedules_to_notify = []
         
         for schedule in all_schedules:
             try:
-                # Получаем часовой пояс пользователя
                 user_tz = pytz.timezone(schedule.medication.user.timezone)
-                
-                # Конвертируем текущее время в часовой пояс пользователя
-                now_user_tz = now_utc.astimezone(user_tz)
-                
-                # Получаем время приема из расписания
-                medication_time = schedule.time
-                
-                # Сравниваем время (только часы и минуты)
-                if now_user_tz.hour == medication_time.hour and \
-                   now_user_tz.minute == medication_time.minute:
-                    
-                    # Проверяем, нужно ли принимать сегодня
-                    target_date = now_user_tz.date()
-                    if self.should_take_today(schedule, target_date):
-                        # Проверяем, не было ли уже отправлено уведомление
-                        already_notified = await self.notification_repo.check_notification_sent_today(
-                            schedule.id,
-                            target_date
-                        )
-                        
-                        if not already_notified:
-                            schedules_to_notify.append(schedule)
+                user_now = now_utc.astimezone(user_tz)
+                if (user_now.hour, user_now.minute) != (schedule.time.hour, schedule.time.minute):
+                    continue
+                if schedule.is_due_on(user_now.date()) and not await self.was_notified_on(schedule, now_utc):
+                    schedules_to_notify.append(schedule)
             
             except Exception as e:
                 logger.error(f"Ошибка при проверке расписания {schedule.id}: {e}")
@@ -131,6 +87,8 @@ class NotificationService:
             
             if medication.description:
                 notification_text += f"📝 {medication.description}\n"
+            if schedule.instructions:
+                notification_text += f"📋 {schedule.instructions}\n"
             
             notification_text += "\n✅ Не забудьте принять лекарство!"
             
@@ -200,7 +158,7 @@ class NotificationService:
         
         # Вычисляем время следующей попытки
         retry_interval_minutes = config.retry_intervals[attempt_number - 1]
-        retry_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=retry_interval_minutes)
+        retry_at = datetime.now(timezone.utc) + timedelta(minutes=retry_interval_minutes)
         
         try:
             await self.notification_repo.create_retry(
@@ -215,22 +173,18 @@ class NotificationService:
     
     async def process_notifications(self):
         """Обработать все запланированные уведомления."""
-        schedules = await self.check_scheduled_medications()
+        scheduled_time = datetime.now(timezone.utc)
+        schedules = await self.check_scheduled_medications(scheduled_time)
         
         for schedule in schedules:
             try:
-                # Получаем текущее время для логирования
-                now_utc = datetime.now(pytz.UTC)
-                user_tz = pytz.timezone(schedule.medication.user.timezone)
-                now_user_tz = now_utc.astimezone(user_tz)
-                
                 # Отправляем уведомление
                 success, message_id, error = await self.send_notification(schedule)
                 
                 # Логируем
                 log_id = await self.log_notification(
                     schedule,
-                    now_user_tz,
+                    scheduled_time,
                     success,
                     message_id,
                     error

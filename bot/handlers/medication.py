@@ -1,5 +1,5 @@
 """Обработчики для добавления лекарств."""
-from datetime import date, time, datetime
+from datetime import time, datetime
 
 import pytz
 from aiogram import Router, F
@@ -12,20 +12,35 @@ from bot.keyboards.inline import (
     get_frequency_keyboard,
     get_confirmation_keyboard,
     get_cancel_keyboard,
-    get_end_date_keyboard
+    get_end_date_keyboard,
+    get_intake_time_keyboard,
 )
 
 from bot.utils.validators import validate_time, validate_dose, validate_interval
 from database.base import async_session_maker
+from database.models import User
 from services.medication_service import MedicationService
 
 router = Router()
+MAX_INTAKE_TIMES = 24
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    """Отмена текущей операции."""
+    if await state.get_state() is None:
+        await message.answer("Нет активных операций для отмены.")
+        return
+
+    await state.clear()
+    await message.answer("❌ Операция отменена.")
 
 
 @router.message(Command("add_medication"))
 @router.message(F.text == "💊 Добавить лекарство")
 async def cmd_add_medication(message: Message, state: FSMContext):
     """Начать процесс добавления лекарства."""
+    await state.clear()
     await state.set_state(MedicationStates.waiting_for_name)
     await message.answer(
         "💊 Давайте добавим новое лекарство!\n\n"
@@ -34,7 +49,7 @@ async def cmd_add_medication(message: Message, state: FSMContext):
     )
 
 
-@router.message(MedicationStates.waiting_for_name)
+@router.message(MedicationStates.waiting_for_name, F.text)
 async def process_name(message: Message, state: FSMContext):
     """Обработка названия препарата."""
     if message.text == "❌ Отменить":
@@ -43,8 +58,8 @@ async def process_name(message: Message, state: FSMContext):
         return
     
     name = message.text.strip()
-    if not name:
-        await message.answer("❌ Название не может быть пустым. Попробуйте снова:")
+    if not 1 <= len(name) <= 255:
+        await message.answer("❌ Введите название длиной от 1 до 255 символов:")
         return
     
     await state.update_data(name=name)
@@ -55,7 +70,7 @@ async def process_name(message: Message, state: FSMContext):
     )
 
 
-@router.message(MedicationStates.waiting_for_description)
+@router.message(MedicationStates.waiting_for_description, F.text)
 async def process_description(message: Message, state: FSMContext):
     """Обработка описания приема."""
     if message.text == "❌ Отменить":
@@ -63,23 +78,36 @@ async def process_description(message: Message, state: FSMContext):
         await message.answer("❌ Операция отменена.")
         return
     
-    description = None
-    if message.text and message.text.strip() != "/skip":
-        description = message.text.strip()
-    
+    description = message.text.strip()
+    if len(description) > 1000:
+        await message.answer("❌ Описание должно быть не длиннее 1000 символов:")
+        return
+
+    if description == "/skip" or not description:
+        description = None
     await state.update_data(description=description)
+    await ask_frequency(message, state)
+
+
+async def ask_frequency(event: Message | CallbackQuery, state: FSMContext):
     await state.set_state(MedicationStates.waiting_for_frequency)
-    await message.answer(
-        "⏰ Выберите периодичность приема:",
-        reply_markup=get_frequency_keyboard()
-    )
+    text = "📅 Выберите периодичность приема:"
+    if isinstance(event, CallbackQuery):
+        prompt = await event.message.edit_text(text, reply_markup=get_frequency_keyboard())
+    else:
+        prompt = await event.answer(text, reply_markup=get_frequency_keyboard())
+    await state.update_data(frequency_message_id=prompt.message_id)
 
 
-@router.callback_query(F.data.startswith("frequency:"), MedicationStates.waiting_for_frequency)
+@router.callback_query(F.data.in_({"frequency:daily", "frequency:interval"}), MedicationStates.waiting_for_frequency)
 async def process_frequency(callback: CallbackQuery, state: FSMContext):
     """Обработка выбора периодичности."""
-    frequency_type = callback.data.split(":")[1]
-    await state.update_data(frequency_type=frequency_type)
+    if callback.message.message_id != (await state.get_data()).get("frequency_message_id"):
+        await callback.answer("Используйте последнюю клавиатуру.")
+        return
+
+    frequency_type = callback.data.split(":", 1)[1]
+    await state.update_data(frequency_type=frequency_type, interval_days=None)
     
     if frequency_type == "interval":
         await state.set_state(MedicationStates.waiting_for_interval)
@@ -88,16 +116,12 @@ async def process_frequency(callback: CallbackQuery, state: FSMContext):
             reply_markup=get_cancel_keyboard()
         )
     else:
-        await state.set_state(MedicationStates.waiting_for_time)
-        await callback.message.edit_text(
-            "⏰ Введите время приема в формате HH:MM (например, 09:00):",
-            reply_markup=get_cancel_keyboard()
-        )
+        await show_time_selection(callback, state, [])
     
     await callback.answer()
 
 
-@router.message(MedicationStates.waiting_for_interval)
+@router.message(MedicationStates.waiting_for_interval, F.text)
 async def process_interval(message: Message, state: FSMContext):
     """Обработка интервала дней."""
     if message.text == "❌ Отменить":
@@ -111,14 +135,39 @@ async def process_interval(message: Message, state: FSMContext):
         return
     
     await state.update_data(interval_days=interval)
-    await state.set_state(MedicationStates.waiting_for_time)
-    await message.answer(
-        "⏰ Введите время приема в формате HH:MM (например, 09:00):",
-        reply_markup=get_cancel_keyboard()
+    await show_time_selection(message, state, [])
+
+
+def format_intake_times(times: list[time]) -> str:
+    return ", ".join(intake_time.strftime("%H:%M") for intake_time in sorted(times))
+
+
+def toggle_intake_time(times: list[time], intake_time: time) -> list[time] | None:
+    if intake_time in times:
+        return [selected for selected in times if selected != intake_time]
+    elif len(times) < MAX_INTAKE_TIMES:
+        return [*times, intake_time]
+    else:
+        return None
+
+
+async def show_time_selection(event: Message | CallbackQuery, state: FSMContext, times: list[time]):
+    selected = format_intake_times(times) or "пока ничего"
+    text = (
+        "⏰ Выберите одно или несколько времён приема. Своё время можно отправить "
+        "сообщением в формате ЧЧ:ММ. Повторите выбор, чтобы убрать время.\n\n"
+        f"Выбрано: {selected}"
     )
+    keyboard = get_intake_time_keyboard(times)
+    if isinstance(event, CallbackQuery):
+        prompt = await event.message.edit_text(text, reply_markup=keyboard)
+    else:
+        prompt = await event.answer(text, reply_markup=keyboard)
+    await state.update_data(times=times, time_message_id=prompt.message_id)
+    await state.set_state(MedicationStates.waiting_for_time)
 
 
-@router.message(MedicationStates.waiting_for_time)
+@router.message(MedicationStates.waiting_for_time, F.text)
 async def process_time(message: Message, state: FSMContext):
     """Обработка времени приема."""
     if message.text == "❌ Отменить":
@@ -126,20 +175,52 @@ async def process_time(message: Message, state: FSMContext):
         await message.answer("❌ Операция отменена.")
         return
     
-    is_valid, time_obj, error_msg = validate_time(message.text)
+    is_valid, intake_time, error_msg = validate_time(message.text)
     if not is_valid:
         await message.answer(error_msg + "\n\nПопробуйте снова:")
         return
     
-    await state.update_data(time=time_obj)
-    await state.set_state(MedicationStates.waiting_for_dose)
-    await message.answer(
-        "💊 Сколько препарата нужно принять?",
-        reply_markup=get_cancel_keyboard()
-    )
+    times = toggle_intake_time((await state.get_data())["times"], intake_time)
+    if times is None:
+        await message.answer(f"❌ Можно выбрать до {MAX_INTAKE_TIMES} времён за один раз.")
+        return
+
+    await show_time_selection(message, state, times)
 
 
-@router.message(MedicationStates.waiting_for_dose)
+@router.callback_query(F.data.startswith("intake_time:"), MedicationStates.waiting_for_time)
+async def process_time_choice(callback: CallbackQuery, state: FSMContext):
+    selection = await state.get_data()
+    if callback.message.message_id != selection["time_message_id"]:
+        await callback.answer("Используйте последнюю клавиатуру.")
+        return
+
+    choice = callback.data.split(":", 1)[1]
+    times = selection["times"]
+    if choice == "done":
+        if not times:
+            await callback.answer("Выберите хотя бы одно время.")
+            return
+        await state.set_state(MedicationStates.waiting_for_dose)
+        await callback.message.edit_text(
+            "💊 Сколько препарата нужно принять за один приём?",
+            reply_markup=get_cancel_keyboard()
+        )
+    else:
+        is_valid, intake_time, error_msg = validate_time(choice)
+        if not is_valid:
+            await callback.answer(error_msg)
+            return
+        times = toggle_intake_time(times, intake_time)
+        if times is None:
+            await callback.answer(f"Можно выбрать до {MAX_INTAKE_TIMES} времён за один раз.")
+            return
+
+        await show_time_selection(callback, state, times)
+    await callback.answer()
+
+
+@router.message(MedicationStates.waiting_for_dose, F.text)
 async def process_dose(message: Message, state: FSMContext):
     """Обработка количества препарата."""
     if message.text == "❌ Отменить":
@@ -154,17 +235,21 @@ async def process_dose(message: Message, state: FSMContext):
     
     await state.update_data(dose=dose)
     
-    # Спрашиваем о дате окончания
     await state.set_state(MedicationStates.waiting_for_end_date)
-    await message.answer(
-        "� Укажите дату окончания приема (в формате DD.MM.YYYY) или выберите опцию:",
+    prompt = await message.answer(
+        "📆 Укажите дату окончания приема (в формате DD.MM.YYYY) или выберите опцию:",
         reply_markup=get_end_date_keyboard()
     )
+    await state.update_data(end_date_message_id=prompt.message_id)
 
 
 @router.callback_query(F.data.startswith("end_date:"), MedicationStates.waiting_for_end_date)
 async def process_end_date_choice(callback: CallbackQuery, state: FSMContext):
     """Обработка выбора даты окончания."""
+    if callback.message.message_id != (await state.get_data()).get("end_date_message_id"):
+        await callback.answer("Используйте последнюю клавиатуру.")
+        return
+
     choice = callback.data.split(":")[1]
     
     if choice == "never":
@@ -172,15 +257,15 @@ async def process_end_date_choice(callback: CallbackQuery, state: FSMContext):
         await show_confirmation(callback, state)
     elif choice == "specific":
         await callback.message.edit_text(
-            "📅 Введите дату окончания в формате DD.MM.YYYY (например, 31.12.2024):",
+            "📅 Введите дату окончания в формате DD.MM.YYYY:",
             reply_markup=get_cancel_keyboard()
         )
     
     await callback.answer()
 
 
-@router.message(MedicationStates.waiting_for_end_date)
-async def process_end_date(message: Message, state: FSMContext):
+@router.message(MedicationStates.waiting_for_end_date, F.text)
+async def process_end_date(message: Message, state: FSMContext, db_user: User):
     """Обработка ввода даты окончания."""
     if message.text == "❌ Отменить":
         await state.clear()
@@ -188,121 +273,123 @@ async def process_end_date(message: Message, state: FSMContext):
         return
     
     try:
-        # Парсим дату
-        date_str = message.text.strip()
-        end_date = datetime.strptime(date_str, "%d.%m.%Y").date()
-        
-        # Проверяем что дата не в прошлом
-        today = date.today()
-        if end_date < today:
-            await message.answer(
-                "❌ Дата окончания не может быть в прошлом. Попробуйте снова:",
-                reply_markup=get_end_date_keyboard()
-            )
-            return
-        
-        await state.update_data(end_date=end_date)
-        await show_confirmation(message, state)
-        
+        end_date = datetime.strptime(message.text.strip(), "%d.%m.%Y").date()
     except ValueError:
-        await message.answer(
-            "❌ Неверный формат даты. Используйте DD.MM.YYYY (например, 31.12.2024):",
-            reply_markup=get_end_date_keyboard()
-        )
+        await message.answer("❌ Неверный формат даты. Используйте DD.MM.YYYY:")
+        return
+
+    today = datetime.now(pytz.timezone(db_user.timezone)).date()
+    if end_date < today:
+        await message.answer("❌ Дата окончания не может быть в прошлом. Попробуйте снова:")
+        return
+
+    await state.update_data(end_date=end_date)
+    await show_confirmation(message, state)
 
 
-async def show_confirmation(message_or_callback, state: FSMContext):
+async def show_confirmation(event: Message | CallbackQuery, state: FSMContext):
     """Показать подтверждение добавления лекарства."""
     data = await state.get_data()
     
-    # Формируем текст для подтверждения
     frequency_text = "Каждый день" if data['frequency_type'] == 'daily' else f"Через каждые {data.get('interval_days', 'N/A')} дней"
-    time_str = data['time'].strftime("%H:%M")
-    description_text = data.get('description') or "Не указано"
+    time_str = format_intake_times(data["times"])
     end_date_text = "Бессрочно" if data.get('end_date') is None else data['end_date'].strftime("%d.%m.%Y")
+    description = f"📝 Описание: {data['description']}\n" if data.get("description") else ""
     
     confirmation_text = (
         "📋 Проверьте введенные данные:\n\n"
         f"💊 Название: {data['name']}\n"
-        f"📝 Описание: {description_text}\n"
+        f"{description}"
         f"⏰ Периодичность: {frequency_text}\n"
         f"🕐 Время приема: {time_str}\n"
-        f"💊 Количество препарата: {data['dose']}\n"
+        f"💊 Количество за один приём: {data['dose']}\n"
         f"📆 Дата окончания: {end_date_text}\n\n"
         "Подтвердите добавление:"
     )
     
+    if isinstance(event, CallbackQuery):
+        prompt = await event.message.edit_text(
+            confirmation_text,
+            reply_markup=get_confirmation_keyboard()
+        )
+    else:
+        prompt = await event.answer(
+            confirmation_text,
+            reply_markup=get_confirmation_keyboard()
+        )
+    await state.update_data(confirmation_message_id=prompt.message_id)
     await state.set_state(MedicationStates.waiting_for_confirmation)
-    
-    if hasattr(message_or_callback, 'message'):  # CallbackQuery
-        await message_or_callback.message.edit_text(
-            confirmation_text,
-            reply_markup=get_confirmation_keyboard()
-        )
-    else:  # Message
-        await message_or_callback.answer(
-            confirmation_text,
-            reply_markup=get_confirmation_keyboard()
-        )
 
 
 @router.callback_query(F.data == "confirm:yes", MedicationStates.waiting_for_confirmation)
-async def confirm_medication(callback: CallbackQuery, state: FSMContext):
+async def confirm_medication(callback: CallbackQuery, state: FSMContext, db_user: User):
     """Подтверждение и сохранение лекарства."""
     data = await state.get_data()
-    
-    try:
-        async with async_session_maker() as session:
-            service = MedicationService(session)
-            
-            # Получаем часовой пояс пользователя из БД
-            from database.repository import UserRepository
-            user_repo = UserRepository(session)
-            db_user = await user_repo.get_by_id(callback.from_user.id)
-            user_timezone = db_user.timezone if db_user else 'UTC'
-            
-            # Получаем текущую дату в часовом поясе пользователя
-            user_tz = pytz.timezone(user_timezone)
-            now_utc = datetime.now(pytz.UTC)
-            now_user_tz = now_utc.astimezone(user_tz)
-            start_date_user = now_user_tz.date()
-            
-            medication, schedule = await service.add_medication(
-                user_id=callback.from_user.id,
-                name=data['name'],
-                description=data.get('description'),
-                frequency_type=data['frequency_type'],
-                dose=data['dose'],
-                time=data['time'],
-                start_date=start_date_user,
-                interval_days=data.get('interval_days'),
-                end_date=data.get('end_date')  # Используем дату окончания
+    if callback.message.message_id != data["confirmation_message_id"]:
+        await callback.answer("Используйте последнюю клавиатуру.")
+        return
+
+    today = datetime.now(pytz.timezone(db_user.timezone)).date()
+    if data["end_date"] and data["end_date"] < today:
+        await state.set_state(MedicationStates.waiting_for_end_date)
+        await state.update_data(end_date_message_id=callback.message.message_id)
+        await callback.message.edit_text(
+            "❌ Дата окончания уже прошла. Укажите новую дату:",
+            reply_markup=get_end_date_keyboard(),
+        )
+        await callback.answer()
+        return
+
+    schedule_values = {
+        "frequency_type": data["frequency_type"],
+        "dose": data["dose"],
+        "times": data["times"],
+        "start_date": today,
+        "interval_days": data.get("interval_days"),
+        "end_date": data["end_date"],
+    }
+    async with async_session_maker() as session:
+        service = MedicationService(session)
+        if "medication_id" in data:
+            medication = await service.get_medication_by_id(data["medication_id"], for_update=True)
+            if not medication or medication.user_id != db_user.id or not medication.is_active:
+                await state.clear()
+                await callback.message.edit_text("❌ Лекарство не найдено.")
+                await callback.answer()
+                return
+            if medication.schedules:
+                await state.clear()
+                await callback.message.edit_text("❌ Расписание уже добавлено. Откройте редактирование заново.")
+                await callback.answer()
+                return
+            await service.add_schedules(medication.id, **schedule_values)
+            await session.commit()
+        else:
+            medication, _ = await service.add_medication_with_schedules(
+                user_id=db_user.id,
+                name=data["name"],
+                description=data.get("description"),
+                **schedule_values,
             )
-        
-        await state.clear()
-        await callback.message.edit_text(
-            "✅ Лекарство успешно добавлено!\n\n"
-            f"💊 {medication.name}\n"
-            f"⏰ Время приема: {schedule.time.strftime('%H:%M')}\n"
-            f"💊 Количество: {schedule.dose} препарата\n\n"
-            "Я буду напоминать вам о приеме в установленное время."
-        )
-        await callback.answer("✅ Лекарство добавлено!", reply_markup=None)
-    
-    except Exception as e:
-        await callback.message.edit_text(
-            f"❌ Произошла ошибка при сохранении: {str(e)}\n\n"
-            "Попробуйте снова позже."
-        )
-        await callback.answer("❌ Ошибка")
-        await state.clear()
+
+    await state.clear()
+    await callback.message.edit_text(
+        "✅ Расписание сохранено!\n\n"
+        f"💊 {medication.name}\n"
+        f"⏰ Время приема: {format_intake_times(data['times'])}\n"
+        f"💊 Количество за один приём: {data['dose']}"
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "confirm:no", MedicationStates.waiting_for_confirmation)
 async def cancel_medication(callback: CallbackQuery, state: FSMContext):
     """Отмена добавления лекарства."""
+    if callback.message.message_id != (await state.get_data())["confirmation_message_id"]:
+        await callback.answer("Используйте последнюю клавиатуру.")
+        return
     await state.clear()
-    await callback.message.edit_text("❌ Добавление лекарства отменено.")
+    await callback.message.edit_text("❌ Добавление расписания отменено.")
     await callback.answer("Отменено")
 
 
@@ -312,16 +399,3 @@ async def cancel_operation(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text("❌ Операция отменена.")
     await callback.answer("Отменено")
-
-
-@router.message(Command("cancel"))
-async def cmd_cancel(message: Message, state: FSMContext):
-    """Отмена текущей операции."""
-    current_state = await state.get_state()
-    if current_state is None:
-        await message.answer("Нет активных операций для отмены.")
-        return
-    
-    await state.clear()
-    await message.answer("❌ Операция отменена.")
-

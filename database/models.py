@@ -49,11 +49,26 @@ class MedicationSchedule(Base):
     time: Mapped[time] = mapped_column(Time, nullable=False)  # Время приема
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)  # NULL = бессрочно
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default='true')
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), default=datetime.utcnow, server_default=text('CURRENT_TIMESTAMP'))
     
     # Relationships
     medication: Mapped['Medication'] = relationship(back_populates='schedules')
     notification_logs: Mapped[list['NotificationLog']] = relationship(back_populates='schedule', cascade='all, delete-orphan')
+
+    def is_due_on(self, target_date: date) -> bool:
+        if not self.is_active or target_date < self.start_date:
+            return False
+        if self.end_date and target_date > self.end_date:
+            return False
+
+        if self.frequency_type == 'daily':
+            return True
+        elif self.frequency_type == 'interval' and self.interval_days:
+            return (target_date - self.start_date).days % self.interval_days == 0
+        else:
+            return False
 
 
 class NotificationLog(Base):

@@ -1,6 +1,29 @@
 """Inline клавиатуры для бота."""
+from datetime import time
+
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+
+TIME_PRESETS = (
+    ("☀️ Утро", time(9)),
+    ("🌤 День", time(15)),
+    ("🌙 Вечер", time(20)),
+)
+
+
+def get_intake_time_keyboard(selected_times: list[time] | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for label, intake_time in TIME_PRESETS:
+        time_text = intake_time.strftime("%H:%M")
+        selected = "✓ " if selected_times and intake_time in selected_times else ""
+        builder.row(InlineKeyboardButton(
+            text=f"{selected}{label} · {time_text}", callback_data=f"intake_time:{time_text}"
+        ))
+    if selected_times is not None:
+        builder.row(InlineKeyboardButton(text="✅ Продолжить", callback_data="intake_time:done"))
+    builder.row(InlineKeyboardButton(text="❌ Отменить", callback_data="cancel"))
+    return builder.as_markup()
 
 
 def get_frequency_keyboard() -> InlineKeyboardMarkup:
@@ -64,19 +87,43 @@ def get_delete_confirmation_keyboard(medication_id: int) -> InlineKeyboardMarkup
     return builder.as_markup()
 
 
-def get_edit_fields_keyboard() -> InlineKeyboardMarkup:
-    """Клавиатура для выбора поля редактирования."""
+def get_edit_fields_keyboard(schedules: list) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.add(
+    builder.row(
         InlineKeyboardButton(text="📝 Название", callback_data="edit_field:name"),
         InlineKeyboardButton(text="📋 Описание", callback_data="edit_field:description"),
+    )
+    for schedule in sorted(schedules, key=lambda intake: (intake.time, intake.id)):
+        frequency = "ежедневно" if schedule.frequency_type == "daily" else f"интервал {schedule.interval_days} дн."
+        end = schedule.end_date.strftime("%d.%m.%Y") if schedule.end_date else "бессрочно"
+        builder.row(InlineKeyboardButton(
+            text=f"⏰ {schedule.time:%H:%M} · {schedule.dose} · {frequency} · {end}",
+            callback_data=f"edit_schedule:{schedule.id}",
+        ))
+    if not schedules:
+        builder.row(InlineKeyboardButton(text="➕ Добавить приём", callback_data="edit_field:add"))
+    builder.row(InlineKeyboardButton(text="❌ Отменить", callback_data="cancel"))
+    return builder.as_markup()
+
+
+def get_edit_schedule_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
         InlineKeyboardButton(text="⏰ Время", callback_data="edit_field:time"),
         InlineKeyboardButton(text="💊 Количество", callback_data="edit_field:dose"),
-        InlineKeyboardButton(text="📅 Периодичность", callback_data="edit_field:frequency"),
-        InlineKeyboardButton(text="📆 Дата окончания", callback_data="edit_field:end_date")
     )
-    builder.adjust(2)
-    builder.add(InlineKeyboardButton(text="❌ Отменить", callback_data="cancel"))
+    builder.row(
+        InlineKeyboardButton(text="📅 Периодичность", callback_data="edit_field:frequency"),
+        InlineKeyboardButton(text="📆 Дата окончания", callback_data="edit_field:end_date"),
+    )
+    builder.row(InlineKeyboardButton(text="📋 Инструкция к приёму", callback_data="edit_field:instructions"))
+    builder.row(
+        InlineKeyboardButton(text="➕ Добавить в те же дни", callback_data="edit_field:copy"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🗑 Удалить приём", callback_data="edit_field:remove"),
+        InlineKeyboardButton(text="⬅️ Назад", callback_data="edit_schedule:back"),
+    )
     return builder.as_markup()
 
 
@@ -88,6 +135,12 @@ def get_edit_confirmation_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="❌ Отменить", callback_data="edit_confirm:no")
     )
     builder.adjust(2)
+    return builder.as_markup()
+
+
+def get_edit_medication_keyboard(medication_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✏️ Редактировать", callback_data=f"edit_med:{medication_id}")
     return builder.as_markup()
 
 

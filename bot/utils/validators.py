@@ -1,5 +1,6 @@
 """Валидаторы для ввода данных."""
 from datetime import time
+from math import isfinite
 from typing import Tuple
 
 
@@ -39,8 +40,8 @@ def validate_dose(dose_str: str) -> Tuple[bool, float | None, str]:
         Tuple[bool, int | None, str]: (успех, количество, сообщение об ошибке)
     """
     try:
-        dose = float(dose_str.strip())
-        if dose <= 0:
+        dose = float(dose_str.strip().replace(",", "."))
+        if not isfinite(dose) or dose <= 0:
             return False, None, "❌ Количество препарата должно быть положительным числом"
         return True, dose, ""
     

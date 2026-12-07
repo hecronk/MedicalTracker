@@ -5,7 +5,6 @@ import pytz
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from aiogram import Bot
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.base import async_session_maker
 from database.repository import NotificationRepository
@@ -34,7 +33,7 @@ async def process_retries(bot: Bot):
             service = NotificationService(session, bot)
             
             # Получаем все ожидающие повторные попытки
-            current_time = datetime.now(timezone.utc).replace(tzinfo=None)
+            current_time = datetime.now(timezone.utc)
             retries = await notification_repo.get_pending_retries(current_time)
             
             logger.info(f"Найдено {len(retries)} повторных попыток для обработки")
@@ -44,7 +43,13 @@ async def process_retries(bot: Bot):
                     # Получаем расписание из лога
                     notification_log = retry.notification_log
                     schedule = notification_log.schedule
-                    
+                    if not schedule.is_active or not schedule.medication.is_active:
+                        await notification_repo.update_retry_status(retry.id, 'cancelled')
+                        continue
+                    if await service.was_notified_on(schedule, notification_log.scheduled_time):
+                        await notification_repo.update_retry_status(retry.id, 'cancelled')
+                        continue
+
                     # Пытаемся отправить уведомление снова
                     success, message_id, error = await service.send_notification(schedule)
                     
@@ -135,8 +140,7 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
     )
     
     logger.info("Планировщик настроен:")
-    logger.info("  - Проверка расписаний: каждый час в :00 минут")
-    logger.info("  - Обработка повторных попыток: каждые 5 минут")
+    logger.info("  - Проверка расписаний и повторных попыток: каждую минуту")
     
     return scheduler
 
