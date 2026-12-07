@@ -289,4 +289,19 @@ def get_calorie_menu_keyboard(weekly: bool = False) -> InlineKeyboardMarkup:
     else:
         builder.row(InlineKeyboardButton(text="➕ Записать калории", callback_data="calories:add"))
         builder.row(InlineKeyboardButton(text="📅 Последние 7 дней", callback_data="calories:week"))
+        builder.row(InlineKeyboardButton(text="🔔 Напоминания", callback_data="calories:reminders"))
+    return builder.as_markup()
+
+
+def get_calorie_reminder_keyboard(enabled: bool, default_time: time) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if enabled:
+        builder.row(InlineKeyboardButton(text="🕐 Изменить время", callback_data="calories:reminder_time"))
+        builder.row(InlineKeyboardButton(text="🔕 Выключить", callback_data="calories:reminder_off"))
+    else:
+        builder.row(InlineKeyboardButton(
+            text=f"🔔 Включить в {default_time:%H:%M}", callback_data="calories:reminder_on"
+        ))
+        builder.row(InlineKeyboardButton(text="🕐 Включить на своё время", callback_data="calories:reminder_time"))
+    builder.row(InlineKeyboardButton(text="⬅️ Журнал калорий", callback_data="calories:today"))
     return builder.as_markup()

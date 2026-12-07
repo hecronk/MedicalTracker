@@ -7,8 +7,9 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from bot.keyboards.inline import get_calorie_menu_keyboard, get_cancel_keyboard
+from bot.keyboards.inline import get_calorie_menu_keyboard, get_calorie_reminder_keyboard, get_cancel_keyboard
 from bot.states.activity_states import CalorieStates
+from bot.utils.validators import validate_time
 from database.activity_repository import CalorieRepository
 from database.base import async_session_maker
 from database.models import User
@@ -16,6 +17,7 @@ from database.models import User
 router = Router()
 router.callback_query.filter(F.message.func(lambda message: isinstance(message, Message)))
 ENTRY_EXAMPLE = "Например: 250 овсянка. Можно ввести только число."
+DEFAULT_CALORIE_REMINDER_TIME = time(20)
 
 
 @router.message(Command("calories"))
@@ -29,6 +31,59 @@ async def open_calories(callback: CallbackQuery, state: FSMContext, db_user: Use
     await state.clear()
     await show_calories(callback, db_user, weekly=callback.data == "calories:week")
     await callback.answer()
+
+
+@router.callback_query(F.data.in_({"calories:reminders", "calories:reminder_on", "calories:reminder_off"}))
+async def calorie_reminder_settings(callback: CallbackQuery, state: FSMContext, db_user: User):
+    reminder_time = db_user.calorie_reminder_time
+    if callback.data != "calories:reminders":
+        reminder_time = DEFAULT_CALORIE_REMINDER_TIME if callback.data == "calories:reminder_on" else None
+        async with async_session_maker() as session:
+            await CalorieRepository(session).set_reminder_time(db_user.id, reminder_time)
+
+    await state.clear()
+    await show_calorie_reminder_settings(callback, db_user.timezone, reminder_time)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "calories:reminder_time")
+async def begin_calorie_reminder_time(callback: CallbackQuery, state: FSMContext, db_user: User):
+    await state.clear()
+    await state.set_state(CalorieStates.waiting_for_reminder_time)
+    await callback.message.edit_text(
+        f"Введите время напоминания в формате ЧЧ:ММ, например 20:30.\nЧасовой пояс: {db_user.timezone}.",
+        reply_markup=get_cancel_keyboard(),
+    )
+    await callback.answer()
+
+
+@router.message(CalorieStates.waiting_for_reminder_time, F.text, ~F.text.startswith("/"))
+async def save_calorie_reminder_time(message: Message, state: FSMContext, db_user: User):
+    assert message.text is not None
+    is_valid, reminder_time, error_message = validate_time(message.text)
+    if not is_valid or reminder_time is None:
+        await message.answer(error_message)
+        return
+
+    async with async_session_maker() as session:
+        await CalorieRepository(session).set_reminder_time(db_user.id, reminder_time)
+    await state.clear()
+    await show_calorie_reminder_settings(message, db_user.timezone, reminder_time)
+
+
+async def show_calorie_reminder_settings(
+    event: Message | CallbackQuery, user_timezone: str, reminder_time: time | None
+):
+    status = f"Включены на {reminder_time:%H:%M} ({user_timezone})." if reminder_time is not None else "Выключены."
+    text = (
+        f"🔔 Напоминания о калориях\n\n{status}\n"
+        "Бот напомнит один раз за день, если в журнале ещё нет записей."
+    )
+    keyboard = get_calorie_reminder_keyboard(reminder_time is not None, DEFAULT_CALORIE_REMINDER_TIME)
+    if isinstance(event, CallbackQuery):
+        await event.message.edit_text(text, reply_markup=keyboard)
+    else:
+        await event.answer(text, reply_markup=keyboard)
 
 
 @router.callback_query(F.data == "calories:add")

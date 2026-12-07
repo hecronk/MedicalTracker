@@ -8,10 +8,19 @@ from aiogram import Bot
 
 from database.base import async_session_maker
 from database.repository import NotificationRepository
+from services.calorie_reminder_service import CalorieReminderService
 from services.notification_service import NotificationService
 from config import config
 
 logger = logging.getLogger(__name__)
+
+
+async def process_calorie_reminders(bot: Bot):
+    try:
+        async with async_session_maker() as session:
+            await CalorieReminderService(session, bot).send_due_reminders()
+    except Exception:
+        logger.exception("Ошибка при проверке напоминаний о калориях")
 
 
 async def check_and_send_notifications(bot: Bot):
@@ -137,6 +146,15 @@ def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         id='process_retries',
         replace_existing=True,
         max_instances=1
+    )
+
+    scheduler.add_job(
+        process_calorie_reminders,
+        trigger=CronTrigger(minute='*'),
+        args=[bot],
+        id='check_calorie_reminders',
+        replace_existing=True,
+        max_instances=1,
     )
     
     logger.info("Планировщик настроен:")

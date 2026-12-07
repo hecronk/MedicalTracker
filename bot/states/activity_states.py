@@ -10,3 +10,4 @@ class WorkoutStates(StatesGroup):
 
 class CalorieStates(StatesGroup):
     waiting_for_entry = State()
+    waiting_for_reminder_time = State()
