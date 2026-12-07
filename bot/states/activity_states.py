@@ -5,6 +5,7 @@ from aiogram.fsm.state import State, StatesGroup
 class WorkoutStates(StatesGroup):
     waiting_for_exercise = State()
     waiting_for_sets = State()
+    confirming_delete = State()
 
 
 class CalorieStates(StatesGroup):

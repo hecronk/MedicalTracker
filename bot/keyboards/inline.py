@@ -194,7 +194,10 @@ def get_workout_menu_keyboard(workout_id: int | None, has_sets: bool = False) ->
     if workout_id is None:
         builder.row(InlineKeyboardButton(text="▶️ Начать тренировку", callback_data="workout:start"))
     else:
-        builder.row(InlineKeyboardButton(text="➕ Упражнение", callback_data=f"workout:add:{workout_id}"))
+        builder.row(
+            InlineKeyboardButton(text="➕ Упражнение", callback_data=f"workout:add:{workout_id}"),
+            InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"workout:edit:{workout_id}"),
+        )
         if has_sets:
             builder.row(InlineKeyboardButton(text="✅ Завершить", callback_data=f"workout:finish:{workout_id}"))
         builder.row(InlineKeyboardButton(text="⏭ Пропустить тренировку", callback_data=f"workout:skip:{workout_id}"))
@@ -202,18 +205,80 @@ def get_workout_menu_keyboard(workout_id: int | None, has_sets: bool = False) ->
     return builder.as_markup()
 
 
-def get_workout_exercise_keyboard() -> InlineKeyboardMarkup:
+def get_workout_exercise_keyboard(
+    *, back_to: str = "workout:menu", has_sets: bool = False
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text="⏭ Пропустить упражнение", callback_data="workout:skip_exercise"))
-    builder.row(InlineKeyboardButton(text="⬅️ К тренировке", callback_data="workout:menu"))
+    skip_label = "⏭ Убрать подходы и пропустить" if has_sets else "⏭ Пропустить упражнение"
+    builder.row(InlineKeyboardButton(text=skip_label, callback_data="workout:skip_exercise"))
+    builder.row(InlineKeyboardButton(text="⬅️ Назад", callback_data=back_to))
     return builder.as_markup()
 
 
-def get_workout_navigation_keyboard(entries: list[tuple[int, str]] | None = None) -> InlineKeyboardMarkup:
+def get_workout_navigation_keyboard(
+    entries: list[tuple[int, str]] | None = None, *, back_to: str = "workout:menu"
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for workout_id, label in entries or []:
         builder.row(InlineKeyboardButton(text=label, callback_data=f"workout:view:{workout_id}"))
-    builder.row(InlineKeyboardButton(text="⬅️ Тренировки", callback_data="workout:menu"))
+    builder.row(InlineKeyboardButton(text="⬅️ Назад", callback_data=back_to))
+    return builder.as_markup()
+
+
+def get_workout_details_keyboard(workout_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text="✏️ Редактировать", callback_data=f"workout:edit:{workout_id}"))
+    builder.row(InlineKeyboardButton(text="⬅️ История тренировок", callback_data="workout:history"))
+    return builder.as_markup()
+
+
+def get_workout_editor_keyboard(
+    workout_id: int, exercises: list[tuple[int, str]], page: int
+) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    page_size = 12
+    last_page = max(0, (len(exercises) - 1) // page_size)
+    page = min(page, last_page)
+    for exercise_id, label in exercises[page * page_size:(page + 1) * page_size]:
+        builder.row(InlineKeyboardButton(text=label, callback_data=f"workout:exercise:{workout_id}:{exercise_id}"))
+
+    navigation = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton(text="◀️ Предыдущие", callback_data=f"workout:edit:{workout_id}:{page - 1}"))
+    if page < last_page:
+        navigation.append(InlineKeyboardButton(text="Следующие ▶️", callback_data=f"workout:edit:{workout_id}:{page + 1}"))
+    if navigation:
+        builder.row(*navigation)
+
+    builder.row(InlineKeyboardButton(text="➕ Добавить упражнение", callback_data=f"workout:append:{workout_id}"))
+    builder.row(InlineKeyboardButton(text="🗑 Удалить тренировку", callback_data=f"workout:delete:{workout_id}"))
+    builder.row(InlineKeyboardButton(text="⬅️ К тренировке", callback_data=f"workout:view:{workout_id}"))
+    return builder.as_markup()
+
+
+def get_workout_exercise_edit_keyboard(workout_id: int, exercise_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="✏️ Название", callback_data=f"workout:rename:{workout_id}:{exercise_id}"),
+        InlineKeyboardButton(text="🏋️ Подходы", callback_data=f"workout:sets:{workout_id}:{exercise_id}"),
+    )
+    builder.row(InlineKeyboardButton(text="🗑 Удалить упражнение", callback_data=f"workout:delete:{workout_id}:{exercise_id}"))
+    builder.row(InlineKeyboardButton(text="⬅️ К упражнениям", callback_data=f"workout:edit:{workout_id}"))
+    return builder.as_markup()
+
+
+def get_workout_delete_keyboard(workout_id: int, exercise_id: int | None = None) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if exercise_id is None:
+        confirmation = f"workout:confirm_delete:{workout_id}"
+        back_to = f"workout:edit:{workout_id}"
+    else:
+        confirmation = f"workout:confirm_delete:{workout_id}:{exercise_id}"
+        back_to = f"workout:exercise:{workout_id}:{exercise_id}"
+    builder.row(
+        InlineKeyboardButton(text="🗑 Да, удалить", callback_data=confirmation),
+        InlineKeyboardButton(text="⬅️ Отмена", callback_data=back_to),
+    )
     return builder.as_markup()
 
 
