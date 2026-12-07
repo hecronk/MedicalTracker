@@ -14,6 +14,7 @@ from database.base import async_session_maker
 from database.models import User
 
 router = Router()
+router.callback_query.filter(F.message.func(lambda message: isinstance(message, Message)))
 ENTRY_EXAMPLE = "Например: 250 овсянка. Можно ввести только число."
 
 
@@ -43,6 +44,7 @@ async def begin_calorie_entry(callback: CallbackQuery, state: FSMContext):
 
 @router.message(CalorieStates.waiting_for_entry, F.text, ~F.text.startswith("/"))
 async def process_calorie_entry(message: Message, state: FSMContext, db_user: User):
+    assert message.text is not None
     fields = message.text.split(maxsplit=1)
     try:
         kcal = int(fields[0]) if fields else 0

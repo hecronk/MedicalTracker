@@ -121,8 +121,11 @@ def initial_schema() -> sa.MetaData:
 
 def validate_existing_table(inspector: Inspector, table: sa.Table) -> None:
     columns = {column["name"]: column for column in inspector.get_columns(table.name)}
-    if columns.keys() != set(table.columns.keys()):
-        raise RuntimeError(f"Existing table {table.name} has a different set of columns than revision 0001.")
+    expected_names = set(table.columns.keys())
+    if columns.keys() != expected_names:
+        missing = ", ".join(sorted(expected_names - columns.keys())) or "none"
+        extra = ", ".join(sorted(columns.keys() - expected_names)) or "none"
+        raise RuntimeError(f"Existing table {table.name} does not match revision 0001: missing {missing}; extra {extra}.")
 
     for column in table.columns:
         existing = columns[column.name]

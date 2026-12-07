@@ -440,7 +440,7 @@ async def process_timezone_choice(callback: CallbackQuery, state: FSMContext):
             reply_markup=get_settings_keyboard()
         )
 
-@router.message(UserSettingsStates.waiting_for_timezone)
+@router.message(UserSettingsStates.waiting_for_timezone, F.text, ~F.text.startswith("/"))
 async def process_custom_timezone(message: Message, state: FSMContext):
     """Обработка ввода кастомного часового пояса."""
     if message.text == "❌ Отменить":

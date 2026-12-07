@@ -19,6 +19,7 @@ from database.base import async_session_maker
 from database.models import User, Workout, WorkoutExercise
 
 router = Router()
+router.callback_query.filter(F.message.func(lambda message: isinstance(message, Message)))
 SETS_PROMPT = (
     "Введите вес в кг и число повторений. По одному подходу на строку или через «;».\n"
     "Например: 40 12; 42,5 10. Для упражнения без дополнительного веса укажите 0."
@@ -94,6 +95,7 @@ async def process_exercise_name(message: Message, state: FSMContext):
 
 @router.message(WorkoutStates.waiting_for_sets, F.text, ~F.text.startswith("/"))
 async def process_workout_sets(message: Message, state: FSMContext, db_user: User):
+    assert message.text is not None
     sets = validate_workout_sets(message.text)
     if sets is None:
         await message.answer(f"❌ Проверьте вес и количество повторений (до 20 подходов).\n\n{SETS_PROMPT}")
@@ -137,18 +139,15 @@ async def finish_workout(callback: CallbackQuery, state: FSMContext, db_user: Us
     async with async_session_maker() as session:
         workout = await WorkoutRepository(session).get_by_id(db_user.id, int(workout_id), for_update=True)
         if workout is None or workout.finished_at is not None:
-            error = "Тренировка уже закрыта или недоступна."
-        elif action == "finish" and not any(exercise.sets for exercise in workout.exercises):
-            error = "Запишите хотя бы один подход или отметьте тренировку пропущенной."
-        else:
-            workout.finished_at = datetime.now(timezone.utc)
-            workout.skipped = action == "skip"
-            await session.commit()
-            error = None
+            await callback.answer("Тренировка уже закрыта или недоступна.")
+            return
+        if action == "finish" and not any(exercise.sets for exercise in workout.exercises):
+            await callback.answer("Запишите хотя бы один подход или отметьте тренировку пропущенной.")
+            return
 
-    if error:
-        await callback.answer(error)
-        return
+        workout.finished_at = datetime.now(timezone.utc)
+        workout.skipped = action == "skip"
+        await session.commit()
 
     await state.clear()
     await show_workout(callback, workout, db_user)
